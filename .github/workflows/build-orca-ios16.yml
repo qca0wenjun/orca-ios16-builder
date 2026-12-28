@@ -1,0 +1,228 @@
+# build-orca-ios16.yml — 云端一键产出 iOS 16.0.3（TrollStore 巨魔）可安装的 Orca IPA
+#
+# 放置位置：任意仓库 `.github/workflows/build-orca-ios16.yml`
+#   - 新建空仓库：只放本文件 + patch-ios16.mjs，workflow 运行时直接拉 stablyai/orca 源码来编（无需 Fork 整个大仓库）
+#   - Fork orca：把 orca_repo 输入改成你的 fork
+# 依据 audit-ios16.md：
+#   - RN 0.88.2 要求 Xcode >= 16.1（react-native scripts/cocoapods/helpers.rb min_xcode_version_supported）
+#   - 官方 iOS 发布用自托管 xcode-27（mobile-ios-release.yml:36），GitHub 托管无此 runner；
+#     兼容做法 = macos-15 + Xcode 16.4（并打印 xcodebuild -version 存证）
+#   - .icon（Icon Composer 工程，Xcode 26+）在 Xcode 16.x 下不可编译，patch-ios16.mjs 已回退 ./assets/icon.png
+
+name: Build Orca iOS 16.0 (TrollStore)
+
+on:
+  workflow_dispatch:
+    inputs:
+      orca_ref:
+        description: 'stablyai/orca 的 ref（branch / tag / commit）'
+        required: false
+        default: 'main'
+      ios_target:
+        description: 'iOS 最低部署版本（deploymentTarget / 产物自检基准）'
+        required: false
+        default: '16.0'
+      orca_repo:
+        description: '源码仓库（默认官方；Fork 场景填 <你的账号>/orca）'
+        required: false
+        default: 'stablyai/orca'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orca-ios16-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      TARGET: ${{ inputs.ios_target }}
+      NODE_OPTIONS: '--max-old-space-size=4096'
+      # Metro 的 Mermaid 等大模块需要 >2GB 堆（官方 mobile-ios-release.yml:167 同因）
+      ORCA_SRC: orca-src
+
+    steps:
+      # 1) 本仓库（含 patch-ios16.mjs）
+      - name: Checkout patch repository
+        uses: actions/checkout@v6
+
+      # 2) Orca 源码（浅克隆到 orca-src/）
+      - name: Checkout stablyai/orca source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.orca_repo }}
+          ref: ${{ inputs.orca_ref }}
+          path: ${{ env.ORCA_SRC }}
+          fetch-depth: 1
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          node -v
+          ruby -v
+
+      - name: Select Xcode 16.4 (RN 0.88.2 needs >= 16.1)
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '16.4'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Setup pnpm (pinned by packageManager)
+        uses: pnpm/setup@v2
+        with:
+          package-json-file: ${{ env.ORCA_SRC }}/package.json
+          install: false
+
+      # 3) iOS 16.0 兼容补丁（deploymentTarget / icon / podspec / 页面门禁 / lookbehind 清零）
+      - name: Apply iOS 16.0 patch
+        run: node patch-ios16.mjs "$ORCA_SRC" --target "$TARGET"
+
+      # 4) mobile 独立 workspace 安装；postinstall 自动构建注入 WKWebView 的
+      #    xterm 引擎 / 终端文档脚本 / katex 样式 / 压缩语言包
+      - name: Install mobile dependencies (runs WebView engine postinstall)
+        working-directory: ${{ env.ORCA_SRC }}/mobile
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('orca-src/mobile/pnpm-lock.yaml', 'orca-src/mobile/Gemfile.lock', 'orca-src/mobile/app.json') }}
+          restore-keys: |
+            cocoapods-${{ runner.os }}-
+
+      # 钉死 CocoaPods 1.17.0 / Ruby 3.3（mobile/Gemfile）
+      - name: Setup Ruby + pinned CocoaPods
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: ${{ env.ORCA_SRC }}/mobile
+
+      # 5) 生成 ios/ 工程（--no-install 由下一步统一安装，便于 --repo-update 与缓存）
+      - name: Expo prebuild (iOS)
+        working-directory: ${{ env.ORCA_SRC }}/mobile
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: pod install --repo-update
+        working-directory: ${{ env.ORCA_SRC }}/mobile/ios
+        run: bundle exec pod install --repo-update
+
+      # 6) deployment target 三处核对：Podfile / app pbxproj / Pods pbxproj 必须全部 = TARGET
+      #    （floor 插件把低于的抬到 TARGET、高于的压到 TARGET，见 patch-ios16.mjs 第 4 节）
+      - name: Verify deployment targets
+        run: |
+          set -euo pipefail
+          echo "== Podfile platform =="
+          grep -n 'platform :ios' "$ORCA_SRC/mobile/ios/Podfile" || true
+          echo "== Podfile.lock =="
+          grep -n 'COCOAPODS' "$ORCA_SRC/mobile/ios/Podfile.lock" || true
+          echo "== Orca.xcodeproj =="
+          grep -ho 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$ORCA_SRC/mobile/ios/Orca.xcodeproj/project.pbxproj" | sort | uniq -c
+          echo "== Pods.xcodeproj =="
+          grep -ho 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' "$ORCA_SRC/mobile/ios/Pods/Pods.xcodeproj/project.pbxproj" | sort | uniq -c
+          bad="$(grep -ho 'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*' \
+            "$ORCA_SRC/mobile/ios/Orca.xcodeproj/project.pbxproj" \
+            "$ORCA_SRC/mobile/ios/Pods/Pods.xcodeproj/project.pbxproj" \
+            | grep -v "= $TARGET$" || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::存在不等于 $TARGET 的 IPHONEOS_DEPLOYMENT_TARGET: $bad"
+            exit 1
+          fi
+          echo "OK: 所有 IPHONEOS_DEPLOYMENT_TARGET = $TARGET"
+
+      # 7) Release / iphoneos / 完全不签名（交 TrollStore 伪签名安装）
+      - name: xcodebuild Release (unsigned)
+        working-directory: ${{ env.ORCA_SRC }}/mobile
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/Orca.xcworkspace \
+            -scheme Orca \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build-dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild.log" | tail -n 40
+
+      # 8) 打包 IPA + CI 内置自检（四项硬指标）
+      - name: Package IPA and run self-checks
+        run: |
+          set -euo pipefail
+          APP="$(find "$GITHUB_WORKSPACE/build-dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' | head -n 1)"
+          test -n "$APP" || { echo "::error::未找到 .app 产物"; exit 1; }
+          BIN="$APP/Orca"
+          test -f "$BIN" || BIN="$(find "$APP" -maxdepth 1 -type f -perm -111 | head -n 1)"
+
+          # ① MinimumOSVersion 必须等于 TARGET
+          MIN="$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")"
+          echo "MinimumOSVersion = $MIN"
+          test "$MIN" = "$TARGET" || { echo "::error::MinimumOSVersion=$MIN 期望 $TARGET"; exit 1; }
+
+          # ② 必须含 arm64
+          ARCHS="$(lipo -info "$BIN")"
+          echo "$ARCHS"
+          echo "$ARCHS" | grep -q arm64 || { echo "::error::缺少 arm64"; exit 1; }
+
+          # ③ LC_ENCRYPTION_INFO_64 的 cryptid 必须为 0（或无加密段）
+          CRYPTID="$(otool -l "$BIN" | awk '/LC_ENCRYPTION_INFO_64/{f=1} f&&/cryptid/{print $2; exit}')"
+          echo "cryptid = ${CRYPTID:-<none>}"
+          if [ -n "$CRYPTID" ] && [ "$CRYPTID" != "0" ]; then
+            echo "::error::cryptid=$CRYPTID，加密段未剥离"; exit 1
+          fi
+
+          # ④ LC_BUILD_VERSION 的 minos 必须等于 TARGET
+          MINOS="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
+          echo "LC_BUILD_VERSION minos = ${MINOS:-<none>}"
+          test "$MINOS" = "$TARGET" || { echo "::error::minos=$MINOS 期望 $TARGET"; exit 1; }
+
+          # 组装 Payload/Orca.app → ipa
+          STAGE="$GITHUB_WORKSPACE/ipa-stage"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/Payload"
+          cp -R "$APP" "$STAGE/Payload/"
+          IPA="Orca_iOS${TARGET}_TrollStore.ipa"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/$IPA" Payload)
+          ls -la "$GITHUB_WORKSPACE/$IPA"
+
+          {
+            echo "### Orca iOS $TARGET TrollStore 构建摘要"
+            echo "- runner: macos-15 / Xcode $(xcodebuild -version | head -n 1)"
+            echo "- node: $(node -v) / pnpm: $(pnpm --version)"
+            echo "- orca ref: ${{ inputs.orca_repo }}@${{ inputs.orca_ref }}"
+            echo "- MinimumOSVersion: $MIN / LC_BUILD_VERSION minos: $MINOS / cryptid: ${CRYPTID:-none}"
+            echo "- $(echo "$ARCHS" | tr -d '\n')"
+            echo "- 产物: \`$IPA\`（TrollStore 直接安装）"
+          } > "$GITHUB_WORKSPACE/build-summary.md"
+          cat "$GITHUB_WORKSPACE/build-summary.md"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Orca_iOS${{ inputs.ios_target }}_TrollStore
+          path: |
+            Orca_iOS*_TrollStore.ipa
+            build-summary.md
+          if-no-files-found: error
+
+      # 构建失败也要留日志（xcodebuild.log 由打包步骤之前的构建步骤写出）
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          if-no-files-found: warn
