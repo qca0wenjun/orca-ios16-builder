@@ -209,9 +209,10 @@ jobs:
 
           # ⑥ 弱链接断言：ActivityKit(16.1)/TipKit(17.0)/Translation(17.4) 在 iOS 16.0 不存在，
           #    必须是 LC_LOAD_WEAK_DYLIB（强链会让 16.0 设备 dyld 启动即崩）
+          #    注：路径段是 Frameworks/（大写 F），匹配大小写要兼容
           for BIN in "$APP/Orca" "$APEX/OrcaWidgets"; do
             for fw in ActivityKit TipKit Translation; do
-              cmd="$(otool -l "$BIN" | awk -v fw="$fw" '/^ *cmd /{c=$2} $0 ~ ("frameworks/" fw "\\.framework"){print c}')"
+              cmd="$(otool -l "$BIN" | awk -v fw="$fw" '/^ *cmd /{c=$2} $0 ~ ("[Ff]rameworks/" fw "\\.framework"){print c}')"
               if [ -n "$cmd" ] && [ "$cmd" != "LC_LOAD_WEAK_DYLIB" ]; then
                 fail "$(basename "$BIN") 强链接 $fw ($cmd)，应为 LC_LOAD_WEAK_DYLIB"
               fi
