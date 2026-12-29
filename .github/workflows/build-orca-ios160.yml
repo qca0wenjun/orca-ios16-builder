@@ -117,9 +117,10 @@ jobs:
             spm160-${{ runner.os }}-
 
       # 5) Release 真机 unsigned 构建。
-      #    - 不复刻社区的 SWIFT_COMPILATION_MODE=incremental / -Onone（那是触发 Xcode debug-dylib
-      #      形态的可疑开关之一，且非标准 Release）；用 Release 默认 wholemodule/-O
-      #    - ENABLE_DEBUG_DYLIB=NO 再在命令行叠一层（与 project.yml 双保险）
+      #    - ENABLE_DEBUG_DYLIB=NO 双保险（project.yml 也设）：禁 stub executor + NAME.debug.dylib 形态
+      #    - SWIFT_COMPILATION_MODE=incremental / -Onone 沿用社区成功 run 51945235949 的命令行：
+      #      本工作流曾改用默认 -O wholemodule，swift-frontend 在 Orca target 的 WMO 阶段
+      #      无 error 崩溃退出（run 52427918435 实测）；configuration 仍是 Release
       #    - -skipMacroValidation / -PBXBuildsContinueAfterErrors=YES 沿用社区成功 run
       - name: xcodebuild Release (unsigned, no debug dylib)
         working-directory: ${{ env.SRC }}
@@ -133,6 +134,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
             ORCA_COMMIT="${SHA:0:8}" \
             ENABLE_DEBUG_DYLIB=NO SWIFT_ENABLE_DEBUG_DYLIB=NO \
+            SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-Onone \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build 2>&1 | tee "$GITHUB_WORKSPACE/build.log" | tail -n 40
 
