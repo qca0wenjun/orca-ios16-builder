@@ -46,8 +46,9 @@ jobs:
     env:
       TARGET: ${{ inputs.ios_target }}
       SRC: orca-ios16-src
-      # XcodeGen 2.49.1：固定版本 + sha256（取自社区 ios16.yml，其 run 51945235949 用同一哈希构建成功）
-      XCODEGEN_SHA256: 85a9fc41a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+      # XcodeGen 2.49.1：固定版本 + sha256（取自社区 ios16.yml 原文逐字节核对，
+      # 其 run 51945235949 用同一哈希构建成功）
+      XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
 
     steps:
       # 1) 本仓库（含 patch-ios160.mjs）；不持久化凭据、只读 token
