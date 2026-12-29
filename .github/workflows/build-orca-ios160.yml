@@ -85,7 +85,14 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
             https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          ls -la "$RUNNER_TEMP/xcodegen.zip"
+          ACTUAL="$(shasum -a 256 "$RUNNER_TEMP/xcodegen.zip" | cut -d' ' -f1)"
+          echo "expected=$XCODEGEN_SHA256"
+          echo "actual  =$ACTUAL"
+          if [ "$ACTUAL" != "$XCODEGEN_SHA256" ]; then
+            echo "::error::XcodeGen 2.49.1 sha256 mismatch"
+            exit 1
+          fi
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
           "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" --version
 
