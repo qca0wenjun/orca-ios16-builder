@@ -1,0 +1,233 @@
+# build-orca-ios160.yml — 社区 Orca iOS（Z010Gemleman/orca-ios-16）源码级 16.0 移植 + Release 真机 unsigned IPA
+#
+# 与同目录旧工作流 build-orca-ios16.yml（官方 Expo 路线，run 52411368707 已证
+# Expo SDK 58 pod 硬性要求 iOS 16.4 而失败）互不相干，本文件为新增，不修改任何旧文件。
+#
+# 设计依据（详见 REPORT.md）：
+#   - 源码固定：社区成功 run 51945235949 的 head_sha 87971af933091a0531348157749de2f6ce3883e7
+#     （其 ios16.yml 在 macos-26-intel / Xcode 26.6 / Release 下 14m42s 构建成功）
+#   - XcodeGen 2.49.1 官方 release zip + sha256 校验（与社区 ios16.yml 逐字节一致）
+#   - patch-ios160.mjs：deploymentTarget 16.5→16.0、ENABLE_DEBUG_DYLIB/SWIFT_ENABLE_DEBUG_DYLIB=NO、
+#     MarkdownView 固定 exactVersion、ActivityKit(16.1+) 等可 availability 守卫
+#   - 产物形态硬断言：无 *.debug.dylib、主壳不含 __debug_dylib 段、壳不引用 Orca.debug.dylib、
+#     壳/appex minos==16.0、arm64 —— 任一不满足即失败并把 showBuildSettings 相关行打印到 run 日志
+#   - 不上传任何构建日志 artifact（任务约束：不上传用户数据或日志）；只传 IPA + 构建摘要
+
+name: Build Orca iOS 16.0 (community port)
+
+on:
+  workflow_dispatch:
+    inputs:
+      orca_repo:
+        description: '社区源码仓库'
+        required: false
+        default: 'Z010Gemleman/orca-ios-16'
+      orca_ref:
+        description: '社区源码 ref（默认钉住成功 run 51945235949 的 commit）'
+        required: false
+        default: '87971af933091a0531348157749de2f6ce3883e7'
+      ios_target:
+        description: 'iOS 最低部署版本（补丁与产物自检基准）'
+        required: false
+        default: '16.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orca-ios160-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    # 与社区成功 run 同款标准 GitHub 托管 runner（其 ios16.yml: runs-on macos-26-intel）
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ inputs.ios_target }}
+      SRC: orca-ios16-src
+      # XcodeGen 2.49.1：固定版本 + sha256（取自社区 ios16.yml，其 run 51945235949 用同一哈希构建成功）
+      XCODEGEN_SHA256: 85a9fc41a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+
+    steps:
+      # 1) 本仓库（含 patch-ios160.mjs）；不持久化凭据、只读 token
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # 2) 社区源码，钉死到成功 run 的 commit
+      - name: Checkout community source (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.orca_repo }}
+          ref: ${{ inputs.orca_ref }}
+          path: ${{ env.SRC }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node.js 24 (for patch-ios160.mjs)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version | head -n 1
+          node -v
+          echo "source: ${{ inputs.orca_repo }}@${{ inputs.orca_ref }}"
+
+      # 3) XcodeGen：官方 release zip + sha256 校验后才解压执行（第三方构建安全）
+      - name: Install pinned XcodeGen 2.49.1 (sha256 verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" --version
+
+      # 4) iOS 16.0 移植补丁（幂等；含 ActivityKit 可用性守卫）
+      - name: Apply iOS 16.0 port patch
+        run: node patch-ios160.mjs "$SRC" --target "$TARGET"
+
+      - name: Generate Xcode project
+        working-directory: ${{ env.SRC }}
+        run: |
+          "$RUNNER_TEMP/xcodegen/xcodegen/bin/xcodegen" generate
+
+      - name: Cache Swift package checkouts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.SRC }}/.build/DerivedData/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm160-${{ runner.os }}-${{ hashFiles('orca-ios16-src/project.yml', 'orca-ios16-src/packages/OrcaCore/Package.swift') }}-${{ inputs.orca_ref }}
+          restore-keys: |
+            spm160-${{ runner.os }}-
+
+      # 5) Release 真机 unsigned 构建。
+      #    - 不复刻社区的 SWIFT_COMPILATION_MODE=incremental / -Onone（那是触发 Xcode debug-dylib
+      #      形态的可疑开关之一，且非标准 Release）；用 Release 默认 wholemodule/-O
+      #    - ENABLE_DEBUG_DYLIB=NO 再在命令行叠一层（与 project.yml 双保险）
+      #    - -skipMacroValidation / -PBXBuildsContinueAfterErrors=YES 沿用社区成功 run
+      - name: xcodebuild Release (unsigned, no debug dylib)
+        working-directory: ${{ env.SRC }}
+        run: |
+          set -o pipefail
+          SHA="$(git rev-parse HEAD)"
+          xcodebuild -project Orca.xcodeproj -scheme Orca -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/DerivedData \
+            -skipMacroValidation -PBXBuildsContinueAfterErrors=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            ORCA_COMMIT="${SHA:0:8}" \
+            ENABLE_DEBUG_DYLIB=NO SWIFT_ENABLE_DEBUG_DYLIB=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/build.log" | tail -n 40
+
+      # 6) 产物硬断言 + 打包
+      #    原 16.5 包的形态：72KB 主壳(LC_LOAD Orca.debug.dylib, minos16.5) + 87MB debug dylib +
+      #    appex 同构 —— 只改 plist 不改 Mach-O 无法在 16.0.3 加载，因此这里逐项拒绝该形态。
+      - name: Validate and package unsigned IPA
+        working-directory: ${{ env.SRC }}
+        run: |
+          set -euo pipefail
+          APP=".build/DerivedData/Build/Products/Release-iphoneos/Orca.app"
+          APEX="$APP/PlugIns/OrcaWidgets.appex"
+          test -x "$APP/Orca" || { echo "::error::主可执行缺失"; exit 1; }
+
+          fail() { echo "::error::$1"; dump_settings_hint; exit 1; }
+          dump_settings_hint() {
+            echo "::group::debug-dylib 相关 build settings（供定位）"
+            xcodebuild -project Orca.xcodeproj -scheme Orca -configuration Release \
+              -showBuildSettings 2>/dev/null | grep -iE 'DEBUG_DYLIB|STUB_EXECUTOR' || echo "(none)"
+            echo "::endgroup::"
+          }
+
+          # ① Info.plist MinimumOSVersion（主 app 与 widget 扩展都必须 = TARGET）
+          MIN="$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")"
+          AMIN="$(plutil -extract MinimumOSVersion raw "$APEX/Info.plist")"
+          echo "MinimumOSVersion: app=$MIN appex=$AMIN"
+          [ "$MIN" = "$TARGET" ] || fail "主 app MinimumOSVersion=$MIN 期望 $TARGET"
+          [ "$AMIN" = "$TARGET" ] || fail "appex MinimumOSVersion=$AMIN 期望 $TARGET"
+
+          # ② arm64
+          lipo -verify_arch arm64 "$APP/Orca" || fail "主壳非 arm64"
+          lipo -verify_arch arm64 "$APEX/OrcaWidgets" || fail "appex 非 arm64"
+
+          # ③ Mach-O minos（壳与扩展的 LC_BUILD_VERSION）
+          MINS="$(xcrun vtool -show-build "$APP/Orca" | awk '/minos/{print $2; exit}')"
+          AMINS="$(xcrun vtool -show-build "$APEX/OrcaWidgets" | awk '/minos/{print $2; exit}')"
+          echo "LC_BUILD_VERSION minos: app=$MINS appex=$AMINS"
+          case "$MINS" in "$TARGET"|"$TARGET".0) ;; *) fail "主壳 minos=$MINS 期望 $TARGET";; esac
+          case "$AMINS" in "$TARGET"|"$TARGET".0) ;; *) fail "appex minos=$AMINS 期望 $TARGET";; esac
+
+          # ④ debug dylib 禁令（形态断言）
+          if compgen -G "$APP/*.debug.dylib" > /dev/null; then
+            fail "主 app 内存在 debug dylib: $(ls "$APP"/*.debug.dylib)"
+          fi
+          if compgen -G "$APEX/*.debug.dylib" > /dev/null; then
+            fail "appex 内存在 debug dylib: $(ls "$APEX"/*.debug.dylib)"
+          fi
+          if otool -l "$APP/Orca" | grep -q '__debug_dylib'; then
+            fail "主壳仍嵌 __debug_dylib 段（debug-dylib/stub-executor 形态）"
+          fi
+          if otool -L "$APP/Orca" | grep -q 'Orca\.debug\.dylib'; then
+            fail "主壳仍 LC_LOAD_DYLIB Orca.debug.dylib"
+          fi
+          # 代码必须链接进主壳（原 stub 形态仅 72KB；正常静态壳为 MB 级）
+          SIZE="$(stat -f%z "$APP/Orca")"
+          echo "main executable size = $SIZE bytes"
+          [ "$SIZE" -gt 5000000 ] || fail "主壳仅 $SIZE 字节，疑似仍是 stub+dylib 形态"
+
+          # ⑤ cryptid：unsigned 包不应有加密段
+          CRYPTID="$(otool -l "$APP/Orca" | awk '/LC_ENCRYPTION_INFO_64/{f=1} f&&/cryptid/{print $2; exit}')"
+          echo "cryptid = ${CRYPTID:-<none>}"
+          if [ -n "$CRYPTID" ] && [ "$CRYPTID" != "0" ]; then
+            fail "cryptid=$CRYPTID，加密段未剥离"
+          fi
+
+          # ⑥ 弱链接断言：ActivityKit(16.1)/TipKit(17.0)/Translation(17.4) 在 iOS 16.0 不存在，
+          #    必须是 LC_LOAD_WEAK_DYLIB（强链会让 16.0 设备 dyld 启动即崩）
+          for BIN in "$APP/Orca" "$APEX/OrcaWidgets"; do
+            for fw in ActivityKit TipKit Translation; do
+              cmd="$(otool -l "$BIN" | awk -v fw="$fw" '/^ *cmd /{c=$2} $0 ~ ("frameworks/" fw "\\.framework"){print c}')"
+              if [ -n "$cmd" ] && [ "$cmd" != "LC_LOAD_WEAK_DYLIB" ]; then
+                fail "$(basename "$BIN") 强链接 $fw ($cmd)，应为 LC_LOAD_WEAK_DYLIB"
+              fi
+              echo "framework link: $(basename "$BIN") $fw -> ${cmd:-not-linked}"
+            done
+          done
+
+          # ⑦ 打包 Payload/Orca.app
+          STAGE="$GITHUB_WORKSPACE/ipa-stage"
+          rm -rf "$STAGE"; mkdir -p "$STAGE/Payload"
+          cp -R "$APP" "$STAGE/Payload/"
+          IPA="Orca-${TARGET}-unsigned.ipa"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/$IPA" Payload)
+          shasum -a 256 "$GITHUB_WORKSPACE/$IPA"
+
+          {
+            echo "### Orca iOS $TARGET unsigned 构建摘要"
+            echo "- runner: $(sw_vers -productName) $(sw_vers -productVersion) / $(xcodebuild -version | head -n 1)"
+            echo "- source: ${{ inputs.orca_repo }}@$(git rev-parse HEAD)"
+            echo "- MinimumOSVersion: app=$MIN appex=$AMIN / minos: app=$MINS appex=$AMINS"
+            echo "- debug dylib: 已禁用（无 *.debug.dylib、无 __debug_dylib 段、壳不引用）"
+            echo "- main executable: $SIZE bytes / arm64 / cryptid=${CRYPTID:-none}"
+            echo "- 产物: \`$IPA\`（TrollStore 巨魔直接安装）"
+          } > "$GITHUB_WORKSPACE/build-summary.md"
+          cat "$GITHUB_WORKSPACE/build-summary.md"
+
+      # 7) 只传 IPA + 摘要（不传构建日志、不传任何用户数据）
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orca-${{ inputs.ios_target }}-unsigned
+          path: |
+            Orca-*-unsigned.ipa
+            build-summary.md
+          if-no-files-found: error
+          retention-days: 7
