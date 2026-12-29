@@ -139,7 +139,9 @@ const AVAILABILITY_EDITS = [
       '  }\n' +
       '}\n' +
       '\n' +
-      '// iOS 16.0 has no ActivityKit (introduced in 16.2): keep the toggle readable and off.\n' +
+      '// iOS 16.0 has no ActivityKit (introduced in 16.1): keep the toggle readable and off.\n' +
+      '// @MainActor: AgentActivityCenter.enabled is main-actor isolated (the class is @MainActor).\n' +
+      '@MainActor\n' +
       'private func liveActivitiesEnabled() -> Bool {\n' +
       '  if #available(iOS 16.2, *) {\n' +
       '    return AgentActivityCenter.enabled\n' +
@@ -147,6 +149,7 @@ const AVAILABILITY_EDITS = [
       '  return false\n' +
       '}\n' +
       '\n' +
+      '@MainActor\n' +
       'private func setLiveActivitiesEnabled(_ on: Bool) {\n' +
       '  if #available(iOS 16.2, *) {\n' +
       '    AgentActivityCenter.enabled = on\n' +
@@ -232,6 +235,15 @@ const AVAILABILITY_EDITS = [
       '    findHost.sizingOptions = .intrinsicContentSize\n' +
       '    if #available(iOS 16.4, *) {\n' +
       '      findHost.safeAreaRegions = []\n' +
+      '    }'
+  },
+  {
+    file: 'App/Bots/Panel/BotChatsViewController.swift',
+    name: 'searchBar.isEnabled(16.4) 守卫',
+    find: '    search.searchBar.isEnabled = route.online && !bare',
+    replace:
+      '    if #available(iOS 16.4, *) {\n' +
+      '      search.searchBar.isEnabled = route.online && !bare\n' +
       '    }'
   }
   // END-AVAILABILITY-EDITS
