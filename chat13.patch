@@ -1,0 +1,18 @@
+--- a/App/Session/ChatViewController.swift
++++ b/App/Session/ChatViewController.swift
+@@ -543,10 +543,13 @@
+     if animated {
+       dataSource.apply(snapshot, animatingDifferences: true) { [weak self] in
+         guard let self else { return }
++        // On iOS 16, a second batch during a diffable update can fail item-count validation.
++        if stale {
++          self.collection.collectionViewLayout.invalidateLayout()
++          self.collection.layoutIfNeeded()
++        }
+         if self.followsBottom { self.scrollToBottom(animated: false) } else { self.clampOffset() }
+       }
+-      // Rows that only changed height move to it with the rest.
+-      if stale { collection.performBatchUpdates(nil) }
+     } else {
+       // Whatever changes above the reader (an older page read in, a row resized), the row they are on stays put.
+       let anchor = followsBottom ? visibleAnchor() : heldAnchor

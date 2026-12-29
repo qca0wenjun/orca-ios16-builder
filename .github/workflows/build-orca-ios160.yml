@@ -99,7 +99,9 @@ jobs:
 
       # 4) iOS 16.0 移植补丁（幂等；含 ActivityKit 可用性守卫）
       - name: Apply iOS 16.0 port patch
-        run: node patch-ios160.mjs "$SRC" --target "$TARGET"
+        run: |
+          node patch-ios160.mjs "$SRC" --target "$TARGET"
+          git -C "$SRC" apply "$GITHUB_WORKSPACE/ui13.patch" "$GITHUB_WORKSPACE/chat13.patch"
 
       - name: Generate Xcode project
         working-directory: ${{ env.SRC }}
