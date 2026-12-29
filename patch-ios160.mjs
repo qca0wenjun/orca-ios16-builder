@@ -61,12 +61,14 @@ edit(
   `settings:\n  base:\n    SWIFT_VERSION: '5.0'`,
   `settings:\n  base:\n    ENABLE_DEBUG_DYLIB: 'NO'\n    SWIFT_ENABLE_DEBUG_DYLIB: 'NO'\n    # Swift autolink links these strongly; iOS 16.0 lacks them (ActivityKit 16.1, TipKit 17.0,\n    # Translation 17.4), so a strong load would abort in dyld at launch. Weak-link instead.\n    OTHER_LDFLAGS: '$(inherited) -weak_framework ActivityKit -weak_framework TipKit -weak_framework Translation'\n    SWIFT_VERSION: '5.0'`
 )
-// 1c. MarkdownView 原为 from: 4.8.5（会漂移到更高 4.x）→ 固定精确版本
+// 1c. MarkdownView 原为 from: 4.8.5（会漂移）→ 钉住社区成功 run 51945235949 实测解析的
+//     4.9.4（device.log `MarkdownView @ 4.9.4`）；4.8.5 原版在 Swift 6/Xcode 26 下有
+//     NSObject.hash(into:) 编译错误（本任务 run3 实测）
 edit(
   'project.yml',
-  'MarkdownView exact 4.8.5（防依赖漂移）',
+  'MarkdownView exact 4.9.4（钉住社区实测版本）',
   `  MarkdownView:\n    # Chat answers and Markdown files: FlowDown's renderer, built for streaming text on a phone (MIT).\n    url: https://github.com/Lakr233/MarkdownView\n    from: 4.8.5`,
-  `  MarkdownView:\n    # Chat answers and Markdown files: FlowDown's renderer, built for streaming text on a phone (MIT).\n    url: https://github.com/Lakr233/MarkdownView\n    exactVersion: 4.8.5`
+  `  MarkdownView:\n    # Chat answers and Markdown files: FlowDown's renderer, built for streaming text on a phone (MIT).\n    url: https://github.com/Lakr233/MarkdownView\n    exactVersion: 4.9.4`
 )
 
 // ---------- 2. OrcaCore Package.swift 平台下限 ----------
