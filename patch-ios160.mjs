@@ -223,6 +223,16 @@ const AVAILABILITY_EDITS = [
     name: 'Phase extension @available 16.2',
     find: 'private extension AgentActivityAttributes.Phase {',
     replace: '@available(iOS 16.2, *)\nprivate extension AgentActivityAttributes.Phase {'
+  },
+  {
+    file: 'App/Terminal/TerminalTabController.swift',
+    name: 'safeAreaRegions(16.4) 守卫',
+    find: '    findHost.sizingOptions = .intrinsicContentSize\n    findHost.safeAreaRegions = []',
+    replace:
+      '    findHost.sizingOptions = .intrinsicContentSize\n' +
+      '    if #available(iOS 16.4, *) {\n' +
+      '      findHost.safeAreaRegions = []\n' +
+      '    }'
   }
   // END-AVAILABILITY-EDITS
 ]
