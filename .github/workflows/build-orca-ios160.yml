@@ -171,9 +171,9 @@ jobs:
           [ "$MIN" = "$TARGET" ] || fail "主 app MinimumOSVersion=$MIN 期望 $TARGET"
           [ "$AMIN" = "$TARGET" ] || fail "appex MinimumOSVersion=$AMIN 期望 $TARGET"
 
-          # ② arm64
-          lipo -verify_arch arm64 "$APP/Orca" || fail "主壳非 arm64"
-          lipo -verify_arch arm64 "$APEX/OrcaWidgets" || fail "appex 非 arm64"
+          # ② arm64（Xcode 26 lipo 语法：input_file 在前，同社区 ios16.yml）
+          lipo "$APP/Orca" -verify_arch arm64 || fail "主壳非 arm64"
+          lipo "$APEX/OrcaWidgets" -verify_arch arm64 || fail "appex 非 arm64"
 
           # ③ Mach-O minos（壳与扩展的 LC_BUILD_VERSION）
           MINS="$(xcrun vtool -show-build "$APP/Orca" | awk '/minos/{print $2; exit}')"
